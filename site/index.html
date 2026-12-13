@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GFS forecast viewer · demo</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root { --bg: rgba(17, 24, 39, .86); --fg: #e5e7eb; --muted: #9ca3af; --accent: #60a5fa; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: #0b1220; }
+  #map { position: absolute; inset: 0; }
+  #wind { position: absolute; inset: 0; pointer-events: none; }
+  .panel { position: absolute; background: var(--bg); backdrop-filter: blur(6px); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+  #layers { top: 12px; left: 12px; width: 300px; padding: 14px 16px; }
+  #layers h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  #layers .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; }
+  .row label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  input[type=range] { accent-color: var(--accent); }
+  .row input[type=range] { width: 90px; flex: none; }
+  .regions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  button { font: inherit; color: var(--fg); background: rgba(255,255,255,.08); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover, button:focus-visible { background: rgba(96,165,250,.25); outline: none; border-color: var(--accent); }
+  #legend { right: 12px; bottom: 84px; width: 230px; padding: 10px 14px; }
+  .lg { margin: 4px 0 10px; }
+  .lg:last-child { margin-bottom: 2px; }
+  .lg .t { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .lg .bar { height: 10px; border-radius: 3px; }
+  .lg .ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  #timeline { left: 12px; right: 12px; bottom: 12px; padding: 10px 14px; display: flex; align-items: center; gap: 14px; }
+  #play { width: 38px; height: 38px; border-radius: 50%; font-size: 15px; padding: 0; flex: none; }
+  #time { flex: 1; }
+  #stamp { min-width: 190px; text-align: right; font-variant-numeric: tabular-nums; }
+  #stamp b { display: block; font-size: 15px; }
+  #stamp span { color: var(--muted); font-size: 12px; }
+  #readout { top: 12px; right: 60px; padding: 10px 14px; min-width: 190px; font-variant-numeric: tabular-nums; }
+  #readout .k { color: var(--muted); }
+  #readout div { display: flex; justify-content: space-between; gap: 12px; }
+  #credit { position: absolute; left: 12px; bottom: 78px; font-size: 11px; color: var(--muted); background: rgba(17,24,39,.75); padding: 2px 8px; border-radius: 4px; }
+  @media (max-width: 720px) {
+    #layers { width: auto; right: 12px; padding: 10px 12px; }
+    #layers .sub, .regions { display: none; }
+    #readout { top: auto; bottom: 150px; right: 12px; }
+    #legend { display: none; }
+    #stamp { min-width: 0; }
+    .maplibregl-ctrl-top-right { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="map" role="region" aria-label="Forecast map"></div>
+<canvas id="wind"></canvas>
+
+<div id="layers" class="panel">
+  <h1>GFS forecast viewer</h1>
+  <div class="sub" id="runinfo">Loading…</div>
+  <div class="row"><label><input type="checkbox" id="l-temp" checked> 2 m temperature</label><input type="range" id="o-temp" min="0" max="1" step="0.05" value="0.5" aria-label="Temperature opacity"></div>
+  <div class="row"><label><input type="checkbox" id="l-precip" checked> Precipitation rate</label><input type="range" id="o-precip" min="0" max="1" step="0.05" value="0.9" aria-label="Precipitation opacity"></div>
+  <div class="row"><label><input type="checkbox" id="l-wind" checked> 10 m wind (animated)</label></div>
+  <div class="regions" aria-label="Zoom to region">
+    <button data-r="conus">CONUS</button><button data-r="west">West</button><button data-r="central">Central</button><button data-r="east">East</button>
+  </div>
+</div>
+
+<div id="readout" class="panel" aria-live="polite">
+  <div><span class="k">Point</span><span id="r-pt">hover or tap the map</span></div>
+  <div><span class="k">Temp</span><span id="r-t">–</span></div>
+  <div><span class="k">Precip</span><span id="r-p">–</span></div>
+  <div><span class="k">Wind</span><span id="r-w">–</span></div>
+</div>
+
+<div id="legend" class="panel"></div>
+<div id="credit">Data: NOAA NCEP GFS 0.25° · Basemap © OpenFreeMap, © OpenStreetMap contributors</div>
+
+<div id="timeline" class="panel">
+  <button id="play" aria-label="Play">▶</button>
+  <input type="range" id="time" min="0" max="0" step="1" value="0" aria-label="Forecast time">
+  <div id="stamp"><b id="s-valid">–</b><span id="s-lead">–</span></div>
+</div>
+
+<script>
+addEventListener("error", e => { const el = document.getElementById("runinfo"); if (el) el.textContent = "Error: " + e.message; });
+const REGIONS = {
+  conus: [[-125, 24], [-66, 50]], west: [[-125, 31], [-102, 49.5]],
+  central: [[-106, 27], [-86, 49]], east: [[-92, 25], [-66, 47.5]],
+};
+const pad = () => innerWidth > 720 ? { top: 40, bottom: 110, left: 330, right: 260 } : { top: 150, bottom: 90, left: 10, right: 10 };
+const state = { k: 0, playing: false, timer: null, M: null, grid: null, n: 0 };
+
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://tiles.openfreemap.org/styles/dark",
+  bounds: REGIONS.conus, fitBoundsOptions: { padding: pad() },
+  attributionControl: false,
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+
+async function load() {
+  const M = await (await fetch("data/manifest.json")).json();
+  const buf = await (await fetch("data/grid.bin")).arrayBuffer();
+  state.M = M; state.grid = new Int16Array(buf); state.n = M.times.length;
+  document.getElementById("runinfo").textContent = "Run 2026-11-02 00 UTC · " + state.n + " steps, 3-hourly";
+  const t = document.getElementById("time"); t.max = state.n - 1;
+  for (let k = 0; k < state.n; k++) { new Image().src = img("temp", k); new Image().src = img("precip", k); }
+  return M;
+}
+const img = (f, k) => `data/${f}_${String(k).padStart(2, "0")}.png`;
+
+function value(field, lon, lat, k) {
+  const { grid: g, M } = state, G = M.grid;
+  const fx = (lon - G.lon0) / G.dlon, fy = (lat - G.lat0) / G.dlat;
+  if (fx < 0 || fy < 0 || fx > G.nx - 1 || fy > G.ny - 1) return null;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(x0 + 1, G.nx - 1), y1 = Math.min(y0 + 1, G.ny - 1);
+  const wx = fx - x0, wy = fy - y0, base = ((k * 4) + field) * G.nx * G.ny;
+  const at = (x, y) => g[base + y * G.nx + x];
+  const v = (at(x0, y0) * (1 - wx) + at(x1, y0) * wx) * (1 - wy) + (at(x0, y1) * (1 - wx) + at(x1, y1) * wx) * wy;
+  return v / M.scale[field];
+}
+
+function legend(M) {
+  const css = (stops, a) => "linear-gradient(90deg," + stops.map((s, i) =>
+    `rgba(${s[1][0]},${s[1][1]},${s[1][2]},${a ? s[1][3] / 255 : 1}) ${(i / (stops.length - 1) * 100).toFixed(0)}%`).join(",") + ")";
+  const ticks = (stops) => stops.filter((_, i) => i % 2 === 0 || i === stops.length - 1).map(s => `<span>${s[0]}</span>`).join("");
+  document.getElementById("legend").innerHTML =
+    `<div class="lg" id="lg-temp"><div class="t">2 m temperature, °C</div><div class="bar" style="background:${css(M.legends.temp)}"></div><div class="ticks">${ticks(M.legends.temp)}</div></div>` +
+    `<div class="lg" id="lg-precip"><div class="t">Precipitation rate, mm/h</div><div class="bar" style="background:${css(M.legends.precip, true)}"></div><div class="ticks">${ticks(M.legends.precip)}</div></div>` +
+    `<div class="lg" id="lg-wind"><div class="t">Wind particles: speed and direction, 10 m</div></div>`;
+}
+
+function setTime(k) {
+  const changed = k !== state.k;
+  state.k = k;
+  document.getElementById("time").value = k;
+  if (changed) for (const f of ["temp", "precip"]) map.getSource(f).updateImage({ url: img(f, k), coordinates: state.M.image_bounds });
+  const d = new Date(state.M.times[k].replace("Z", ":00Z"));
+  document.getElementById("s-valid").textContent = d.toUTCString().slice(0, 22) + " UTC";
+  document.getElementById("s-lead").textContent = "Forecast +" + state.M.lead_hours[k] + " h";
+  if (state.lastPt) readout(state.lastPt);
+}
+
+function togglePlay() {
+  state.playing = !state.playing;
+  const b = document.getElementById("play");
+  b.textContent = state.playing ? "❚❚" : "▶"; b.setAttribute("aria-label", state.playing ? "Pause" : "Play");
+  clearInterval(state.timer);
+  if (state.playing) state.timer = setInterval(() => setTime((state.k + 1) % state.n), 700);
+}
+
+function readout(ll) {
+  state.lastPt = ll;
+  const k = state.k, t = value(0, ll.lng, ll.lat, k);
+  document.getElementById("r-pt").textContent = ll.lat.toFixed(2) + "°, " + ll.lng.toFixed(2) + "°";
+  if (t === null) { ["r-t", "r-p", "r-w"].forEach(id => document.getElementById(id).textContent = "outside grid"); return; }
+  const p = value(1, ll.lng, ll.lat, k), u = value(2, ll.lng, ll.lat, k), v = value(3, ll.lng, ll.lat, k);
+  const spd = Math.hypot(u, v), from = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  document.getElementById("r-t").textContent = t.toFixed(1) + " °C";
+  document.getElementById("r-p").textContent = p < 0.05 ? "none" : p.toFixed(1) + " mm/h";
+  document.getElementById("r-w").textContent = spd.toFixed(1) + " m/s from " + dirs[Math.round(from / 45) % 8];
+}
+
+const canvas = document.getElementById("wind"), ctx = canvas.getContext("2d");
+let particles = [], windOn = true;
+function resize() {
+  const r = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * r; canvas.height = innerHeight * r;
+  canvas.style.width = innerWidth + "px"; canvas.style.height = innerHeight + "px";
+  ctx.setTransform(r, 0, 0, r, 0, 0); seed();
+}
+function seed() {
+  const n = Math.min(4000, Math.round(innerWidth * innerHeight / 260));
+  particles = Array.from({ length: n }, spawn);
+}
+function spawn() {
+  const b = map.getBounds();
+  return { lng: b.getWest() + Math.random() * (b.getEast() - b.getWest()), lat: b.getSouth() + Math.random() * (b.getNorth() - b.getSouth()), age: Math.random() * 80 | 0 };
+}
+function frame() {
+  requestAnimationFrame(frame);
+  if (!state.grid) return;
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.fillStyle = "rgba(0,0,0,0.90)"; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.globalCompositeOperation = "source-over";
+  if (!windOn) return;
+  const zoomScale = 0.0025 * Math.pow(2, 4 - map.getZoom());
+  ctx.lineWidth = 1.1;
+  for (const p of particles) {
+    const u = value(2, p.lng, p.lat, state.k), v = value(3, p.lng, p.lat, state.k);
+    if (u === null || p.age > 90) { Object.assign(p, spawn(), { age: 0 }); continue; }
+    const a = map.project([p.lng, p.lat]);
+    p.lng += u * zoomScale / Math.cos(p.lat * Math.PI / 180); p.lat += v * zoomScale; p.age++;
+    const b = map.project([p.lng, p.lat]), s = Math.hypot(u, v);
+    ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.95, 0.25 + s / 18)})`;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+}
+
+map.once("style.load", async () => {
+  const M = await load();
+  const styleLayers = map.getStyle().layers;
+  const lastShape = styleLayers.findLastIndex(l => l.type !== "symbol");
+  const firstSymbol = styleLayers[lastShape + 1]?.id;
+  for (const l of map.getStyle().layers) if (l.type === "symbol" && l.layout && l.layout["text-field"]) {
+    map.setPaintProperty(l.id, "text-color", "#e5e7eb");
+    map.setPaintProperty(l.id, "text-halo-color", "rgba(10,14,22,0.85)");
+    map.setPaintProperty(l.id, "text-halo-width", 1.4);
+  }
+  for (const [id, op] of [["temp", 0.5], ["precip", 0.9]]) {
+    map.addSource(id, { type: "image", url: img(id, 0), coordinates: M.image_bounds });
+    map.addLayer({ id, type: "raster", source: id, paint: { "raster-opacity": op, "raster-fade-duration": 0, "raster-resampling": "linear" } }, firstSymbol);
+  }
+  for (const l of styleLayers) if (l.type === "line" && /boundary/.test(l.id)) {
+    map.moveLayer(l.id, firstSymbol);
+    map.setPaintProperty(l.id, "line-color", "rgba(229,231,235,0.55)");
+  }
+  legend(M); setTime(0); resize(); frame();
+  for (const id of ["temp", "precip"]) {
+    document.getElementById("l-" + id).addEventListener("change", e => {
+      map.setLayoutProperty(id, "visibility", e.target.checked ? "visible" : "none");
+      document.getElementById("lg-" + id).style.display = e.target.checked ? "" : "none";
+    });
+    document.getElementById("o-" + id).addEventListener("input", e => map.setPaintProperty(id, "raster-opacity", +e.target.value));
+  }
+  document.getElementById("l-wind").addEventListener("change", e => {
+    windOn = e.target.checked; document.getElementById("lg-wind").style.display = windOn ? "" : "none";
+  });
+  document.getElementById("time").addEventListener("input", e => setTime(+e.target.value));
+  document.getElementById("play").addEventListener("click", togglePlay);
+  document.querySelectorAll(".regions button").forEach(b => b.addEventListener("click", () =>
+    map.fitBounds(REGIONS[b.dataset.r], { padding: pad(), duration: 900 })));
+  map.on("mousemove", e => readout(e.lngLat));
+  map.on("click", e => readout(e.lngLat));
+  map.on("movestart", () => ctx.clearRect(0, 0, innerWidth, innerHeight));
+  map.on("moveend", seed);
+  addEventListener("resize", resize);
+  addEventListener("keydown", e => {
+    if (e.target.tagName === "INPUT" && e.target.type === "range") return;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    if (e.code === "ArrowRight") setTime((state.k + 1) % state.n);
+    if (e.code === "ArrowLeft") setTime((state.k - 1 + state.n) % state.n);
+  });
+});
+</script>
+</body>
+</html>
