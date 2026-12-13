@@ -1,5 +1,7 @@
 # GFS weather map
 
+**Live demo:** https://vonique.github.io/gfs-weather-map/
+
 An interactive forecast map built from real NOAA GFS 0.25° data (run 2026-11-02 00 UTC, +3 to +72 h every 3 h, continental US).
 
 ![overview](screenshots/01_conus_overview.png)
